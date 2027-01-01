@@ -26,6 +26,7 @@ def record_outbox_event(
     *,
     event_type: str,
     aggregate_id: str | int,
+    organization_id: int,
     aggregate_type: str = "ticket",
     payload: dict[str, Any],
 ) -> OutboxEvent:
@@ -36,6 +37,7 @@ def record_outbox_event(
     """
     event_id = str(uuid.uuid4())
     event = OutboxEvent(
+        organization_id=organization_id,
         event_id=event_id,
         event_type=event_type,
         aggregate_type=aggregate_type,
@@ -48,11 +50,15 @@ def record_outbox_event(
     return event
 
 
-def get_pending_events(db: Session, limit: int = 50) -> list[OutboxEvent]:
+def get_pending_events(
+    db: Session, limit: int = 50, organization_id: int | None = None
+) -> list[OutboxEvent]:
     """Retrieve oldest pending outbox events for publishing."""
+    query = db.query(OutboxEvent).filter(OutboxEvent.status == "PENDING")
+    if organization_id is not None:
+        query = query.filter(OutboxEvent.organization_id == organization_id)
     return (
-        db.query(OutboxEvent)
-        .filter(OutboxEvent.status == "PENDING")
+        query
         .order_by(OutboxEvent.created_at.asc())
         .limit(limit)
         .all()

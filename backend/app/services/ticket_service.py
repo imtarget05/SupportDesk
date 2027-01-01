@@ -11,8 +11,10 @@ from app.enums import (
     UserRole,
 )
 from app.models import Message, Ticket, User
+from app.models import Membership, Organization
 from app.security import hash_password
 from app.services.outbox import record_outbox_event
+from app.services.organization_service import get_active_membership
 from app.services.sla_service import calculate_sla_due_dates
 from app.services.state_machine import InvalidTransition, validate_transition
 
@@ -21,10 +23,19 @@ class TicketRuleViolation(Exception):
     """Domain rule that maps to HTTP 409."""
 
 
-def find_or_create_customer(db: Session, email: str, name: str | None) -> User:
+def find_or_create_customer(
+    db: Session, email: str, name: str | None, organization: Organization
+) -> User:
     email = email.strip().lower()
     user = db.query(User).filter(User.email == email).first()
     if user is not None:
+        member = get_active_membership(db, user)
+        if (
+            member is None
+            or member.organization_id != organization.id
+            or member.role != UserRole.CUSTOMER.value
+        ):
+            raise ValueError("Email belongs to a different organization")
         return user
     user = User(
         name=(name.strip() if name else email.split("@")[0]),
@@ -33,15 +44,44 @@ def find_or_create_customer(db: Session, email: str, name: str | None) -> User:
         role=UserRole.CUSTOMER.value,
     )
     db.add(user)
+    db.flush()
+    db.add(
+        Membership(
+            user_id=user.id,
+            organization_id=organization.id,
+            role=UserRole.CUSTOMER.value,
+            is_active=True,
+        )
+    )
     db.commit()
     db.refresh(user)
     return user
 
 
-def create_ticket(db: Session, *, subject: str, description: str, customer: User) -> Ticket:
+def create_ticket(
+    db: Session,
+    *,
+    subject: str,
+    description: str,
+    customer: User,
+    organization_id: int | None = None,
+) -> Ticket:
+    if organization_id is None:
+        membership = get_active_membership(db, customer)
+        if membership is None:
+            raise ValueError("Customer must have one active organization membership")
+        organization_id = membership.organization_id
+    member = get_active_membership(db, customer)
+    if (
+        member is None
+        or member.organization_id != organization_id
+        or member.role != UserRole.CUSTOMER.value
+    ):
+        raise ValueError("Customer must be an active member of the ticket organization")
     priority = TicketPriority.NORMAL.value
     first_resp_due, res_due = calculate_sla_due_dates(priority)
     ticket = Ticket(
+        organization_id=organization_id,
         customer_id=customer.id,
         subject=subject.strip(),
         description=description.strip(),
@@ -61,6 +101,7 @@ def create_ticket(db: Session, *, subject: str, description: str, customer: User
         db,
         event_type="TicketCreated",
         aggregate_id=ticket.id,
+        organization_id=ticket.organization_id,
         payload={
             "ticket_id": ticket.id,
             "customer_id": customer.id,
@@ -82,13 +123,14 @@ def list_tickets(
     db: Session,
     *,
     viewer: User,
+    organization_id: int,
     status: TicketStatus | None = None,
     priority: TicketPriority | None = None,
     category: TicketCategory | None = None,
     page: int = 1,
     page_size: int = 20,
 ) -> tuple[list[Ticket], int]:
-    query = db.query(Ticket)
+    query = db.query(Ticket).filter(Ticket.organization_id == organization_id)
     if viewer.role != UserRole.AGENT.value:
         query = query.filter(Ticket.customer_id == viewer.id)
     if status is not None:
@@ -110,8 +152,12 @@ def list_tickets(
     return tickets, total
 
 
-def get_ticket_or_none(db: Session, ticket_id: int) -> Ticket | None:
-    return db.get(Ticket, ticket_id)
+def get_ticket_or_none(db: Session, ticket_id: int, organization_id: int) -> Ticket | None:
+    return (
+        db.query(Ticket)
+        .filter(Ticket.id == ticket_id, Ticket.organization_id == organization_id)
+        .first()
+    )
 
 
 class AssigneeNotFound(LookupError):
@@ -133,12 +179,20 @@ def assign_ticket(db: Session, ticket: Ticket, *, assignee_id: int) -> Ticket:
         raise AssigneeNotFound(f"Assignee {assignee_id} not found")
     if assignee.role != UserRole.AGENT.value:
         raise AssigneeNotAgent(f"User {assignee_id} is not an agent")
+    assignee_membership = get_active_membership(db, assignee)
+    if (
+        assignee_membership is None
+        or assignee_membership.organization_id != ticket.organization_id
+        or assignee_membership.role != UserRole.AGENT.value
+    ):
+        raise AssigneeNotFound(f"Assignee {assignee_id} is not a member of this organization")
     ticket.assignee_id = assignee.id
 
     record_outbox_event(
         db,
         event_type="TicketAssigned",
         aggregate_id=ticket.id,
+        organization_id=ticket.organization_id,
         payload={
             "ticket_id": ticket.id,
             "assignee_id": assignee.id,
@@ -178,7 +232,11 @@ def update_ticket(
             validate_transition(current, status)  # raises InvalidTransition
             rows = db.execute(
                 update(Ticket)
-                .where(Ticket.id == ticket.id, Ticket.status == current.value)
+                .where(
+                    Ticket.id == ticket.id,
+                    Ticket.organization_id == ticket.organization_id,
+                    Ticket.status == current.value,
+                )
                 .values(status=status.value)
                 .execution_options(synchronize_session=False)
             ).rowcount
@@ -205,6 +263,7 @@ def update_ticket(
                     db,
                     event_type="TicketResolved",
                     aggregate_id=ticket.id,
+                    organization_id=ticket.organization_id,
                     payload={
                         "ticket_id": ticket.id,
                         "status": status.value,
@@ -217,6 +276,7 @@ def update_ticket(
                     db,
                     event_type="TicketStatusChanged",
                     aggregate_id=ticket.id,
+                    organization_id=ticket.organization_id,
                     payload={
                         "ticket_id": ticket.id,
                         "from_status": current.value,
@@ -238,6 +298,7 @@ def update_ticket(
             db,
             event_type="TicketPriorityChanged",
             aggregate_id=ticket.id,
+            organization_id=ticket.organization_id,
             payload={
                 "ticket_id": ticket.id,
                 "old_priority": old_p,
@@ -267,6 +328,7 @@ def add_message(db: Session, ticket: Ticket, sender: User, content: str) -> Mess
             db,
             event_type="FirstResponseRecorded",
             aggregate_id=ticket.id,
+            organization_id=ticket.organization_id,
             payload={
                 "ticket_id": ticket.id,
                 "agent_id": sender.id,
@@ -281,6 +343,7 @@ def add_message(db: Session, ticket: Ticket, sender: User, content: str) -> Mess
             db,
             event_type="TicketStatusChanged",
             aggregate_id=ticket.id,
+            organization_id=ticket.organization_id,
             payload={
                 "ticket_id": ticket.id,
                 "from_status": TicketStatus.WAITING.value,
@@ -294,22 +357,38 @@ def add_message(db: Session, ticket: Ticket, sender: User, content: str) -> Mess
     return message
 
 
-def get_stats(db: Session) -> dict:
+def get_stats(db: Session, organization_id: int) -> dict:
     by_status = {s.value: 0 for s in TicketStatus}
     by_priority = {p.value: 0 for p in TicketPriority}
     by_category = {c.value: 0 for c in TicketCategory}
 
-    for value, count in db.query(Ticket.status, func.count()).group_by(Ticket.status).all():
+    for value, count in (
+        db.query(Ticket.status, func.count())
+        .filter(Ticket.organization_id == organization_id)
+        .group_by(Ticket.status)
+        .all()
+    ):
         by_status[value] = count
-    for value, count in db.query(Ticket.priority, func.count()).group_by(Ticket.priority).all():
+    for value, count in (
+        db.query(Ticket.priority, func.count())
+        .filter(Ticket.organization_id == organization_id)
+        .group_by(Ticket.priority)
+        .all()
+    ):
         by_priority[value] = count
-    for value, count in db.query(Ticket.category, func.count()).group_by(Ticket.category).all():
+    for value, count in (
+        db.query(Ticket.category, func.count())
+        .filter(Ticket.organization_id == organization_id)
+        .group_by(Ticket.category)
+        .all()
+    ):
         by_category[value] = count
 
     unresolved = (TicketStatus.OPEN.value, TicketStatus.IN_PROGRESS.value, TicketStatus.WAITING.value)
     high_open = (
         db.query(func.count())
         .filter(
+            Ticket.organization_id == organization_id,
             Ticket.priority.in_([TicketPriority.HIGH.value, TicketPriority.URGENT.value]),
             Ticket.status.in_(unresolved),
         )

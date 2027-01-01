@@ -9,7 +9,16 @@ from alembic import context
 
 # Import all models so Alembic can detect them for autogenerate
 from app.database import Base  # noqa: E402
-from app.models import User, Ticket, Message, TicketEmbedding, AIPrediction, AIEvaluation  # noqa: E402
+from app.models import (  # noqa: E402
+    AIEvaluation,
+    AIPrediction,
+    Membership,
+    Message,
+    Organization,
+    Ticket,
+    TicketEmbedding,
+    User,
+)
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

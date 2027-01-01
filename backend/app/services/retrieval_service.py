@@ -142,9 +142,16 @@ def find_similar_tickets(
     db: Session, ticket: Ticket, limit: int = 3, min_similarity: float = 0.05
 ) -> list[dict]:
     """Most similar resolved/closed tickets (never the ticket itself)."""
-    target = ensure_embedding(db, ticket)
+    if ticket.organization_id is None:
+        return []
+    target = (
+        ensure_embedding(db, ticket)
+        if ticket.id is not None
+        else embed_text(f"{ticket.subject} {ticket.description}")
+    )
     candidates = (
         db.query(Ticket)
+        .filter(Ticket.organization_id == ticket.organization_id)
         .filter(Ticket.id != ticket.id)
         .filter(Ticket.status.in_(SIMILAR_STATUSES))
         .all()

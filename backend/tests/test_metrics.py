@@ -19,9 +19,8 @@ def test_metrics_rejects_authenticated_non_agent(client, customer_headers):
 
 def test_metrics_endpoint(client, agent_headers):
     r = client.get("/api/metrics", headers=agent_headers)
-    assert r.status_code == 200
-    body = r.json()
-    assert {"ai_calls", "ai_errors", "p50_latency_ms"} <= set(body)
+    assert r.status_code == 503
+    assert "Organization-scoped" in r.json()["detail"]
 
 
 def test_metrics_is_documented_in_schema(client, agent_user):

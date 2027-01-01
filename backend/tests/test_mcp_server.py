@@ -41,7 +41,7 @@ def test_server_advertises_the_shared_tools(db_session):
 def test_advertised_tools_match_the_in_process_registry(db_session):
     """MCP must not drift from the tools the in-process agent uses."""
     mcp_names = {t.name for t in _run(build_server(db_session).list_tools())}
-    assert mcp_names == set(build_registry(db_session).names())
+    assert mcp_names == set(build_registry(db_session, organization_id=0).names())
 
 
 def test_server_declares_itself_read_only(db_session):
@@ -50,13 +50,13 @@ def test_server_declares_itself_read_only(db_session):
     assert SERVER_NAME == "supportdesk"
 
 
-def test_knowledge_search_returns_json(db_session):
+def test_knowledge_search_fails_closed_without_tenant_context(db_session):
     result = _run(
         build_server(db_session).call_tool("search_knowledge_base", {"query": "refund policy"})
     )
     payload = json.loads(_text_of(result))
-    assert payload["ok"] is True
-    assert "evidence" in payload["data"]
+    assert payload["ok"] is False
+    assert "organization-scoped" in payload["error"]
 
 
 def test_ticket_history_returns_the_thread(db_session, client, customer_headers):
@@ -71,8 +71,8 @@ def test_ticket_history_returns_the_thread(db_session, client, customer_headers)
         build_server(db_session).call_tool("get_ticket_history", {"ticket_id": ticket_id})
     )
     payload = json.loads(_text_of(result))
-    assert payload["ok"] is True
-    assert payload["data"]["ticket_id"] == ticket_id
+    assert payload["ok"] is False
+    assert "not found" in payload["error"]
 
 
 def test_failed_tool_call_is_returned_as_text(db_session):

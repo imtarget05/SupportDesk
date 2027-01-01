@@ -75,10 +75,8 @@ def test_automation_jobs(client, agent_headers):
         headers=agent_headers,
         json={"ticket_id": ticket_id, "workflow_name": "ticket_workflow"},
     )
-    assert job_res.status_code == 200
-    body = job_res.json()
-    assert body["ticket_id"] == ticket_id
-    assert "workflow_id" in body
+    assert job_res.status_code == 503
+    assert "Organization-scoped" in job_res.json()["detail"]
 
 
 def test_assign_persists_assignee_and_returns_it(
@@ -234,9 +232,11 @@ def test_audit_survives_session_reload_and_orders_chronologically(
 
 def test_audit_details_never_store_secrets(db_session):
     from app.models import Ticket
+    from app.services.organization_service import get_legacy_organization
     from app.services import audit as audit_svc
 
     ticket = Ticket(
+        organization_id=get_legacy_organization(db_session).id,
         customer_id=1,
         subject="s",
         description="long enough description here",

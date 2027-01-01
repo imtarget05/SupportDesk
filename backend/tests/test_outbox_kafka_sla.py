@@ -9,6 +9,7 @@ from app.enums import TicketPriority, TicketStatus, UserRole
 from app.models.outbox import OutboxEvent, ProcessedEvent
 from app.models.ticket import Ticket
 from app.models.user import User
+from app.services.organization_service import add_membership, get_legacy_organization
 from app.security import hash_password
 from app.services.kafka_producer import KafkaEventProducer
 from app.services.outbox import get_pending_events, record_outbox_event
@@ -37,6 +38,8 @@ def agent_user(db_session: Session) -> User:
         role=UserRole.AGENT.value,
     )
     db_session.add(agent)
+    db_session.flush()
+    add_membership(db_session, organization=get_legacy_organization(db_session), user=agent)
     db_session.commit()
     db_session.refresh(agent)
     return agent
@@ -51,6 +54,8 @@ def customer_user(db_session: Session) -> User:
         role=UserRole.CUSTOMER.value,
     )
     db_session.add(customer)
+    db_session.flush()
+    add_membership(db_session, organization=get_legacy_organization(db_session), user=customer)
     db_session.commit()
     db_session.refresh(customer)
     return customer
@@ -330,7 +335,9 @@ def test_sla_metrics_calculation(db_session: Session, customer_user: User):
 
     db_session.commit()
 
-    metrics = get_sla_metrics(db_session)
+    metrics = get_sla_metrics(
+        db_session, customer_user.memberships[0].organization_id
+    )
     assert metrics["total_tickets"] >= 2
     assert metrics["resolved_tickets"] >= 1
     assert metrics["active_breaches"] >= 1

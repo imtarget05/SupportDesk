@@ -42,7 +42,9 @@ def build_server(db: Session) -> Any:
         instructions=SERVER_INSTRUCTIONS,
         version="1.0.0",
     )
-    registry = build_registry(db)
+    # MCP has no authenticated organization context; ticket tools therefore
+    # receive an impossible tenant id and cannot access customer records.
+    registry = build_registry(db, organization_id=0)
 
     @server.tool(
         name="search_knowledge_base",

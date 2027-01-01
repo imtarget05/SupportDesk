@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
-from app.deps import get_current_user
+from app.deps import get_current_membership, get_current_user
 from app.enums import UserRole
 from app.models import User
 from app.schemas import (
@@ -15,6 +15,11 @@ from app.schemas import (
 )
 from app.security import create_access_token, hash_password
 from app.services import auth_service
+from app.services.organization_service import (
+    add_membership,
+    create_organization,
+    get_legacy_organization,
+)
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -39,6 +44,9 @@ def register(body: RegisterRequest, db: Session = Depends(get_db)) -> TokenRespo
         role=UserRole.CUSTOMER.value,
     )
     db.add(user)
+    db.flush()
+    organization = create_organization(db, f"{user.name}'s workspace")
+    add_membership(db, organization=organization, user=user)
     db.commit()
     db.refresh(user)
     return TokenResponse(access_token=create_access_token(user), user=UserPublic.model_validate(user))
@@ -90,11 +98,17 @@ def bootstrap(body: BootstrapRequest, db: Session = Depends(get_db)) -> TokenRes
         role=UserRole.AGENT.value,
     )
     db.add(user)
+    db.flush()
+    organization = get_legacy_organization(db)
+    add_membership(db, organization=organization, user=user)
     db.commit()
     db.refresh(user)
     return TokenResponse(access_token=create_access_token(user), user=UserPublic.model_validate(user))
 
 
 @router.get("/me", response_model=UserPublic)
-def me(user: User = Depends(get_current_user)) -> UserPublic:
+def me(
+    user: User = Depends(get_current_user),
+    _membership=Depends(get_current_membership),
+) -> UserPublic:
     return UserPublic.model_validate(user)

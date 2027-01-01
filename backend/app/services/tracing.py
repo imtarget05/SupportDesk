@@ -131,13 +131,22 @@ def _percentile(sorted_values: list[int], pct: float) -> int:
     return int(sorted_values[max(0, index)])
 
 
-def summarize(db: Session, limit: int = 50) -> dict[str, Any]:
+def summarize(
+    db: Session, limit: int = 50, organization_id: int | None = None
+) -> dict[str, Any]:
     """Aggregate traces by model for the metrics API.
 
     ``total_cost_usd`` is ``None`` when at least one call could not be priced,
     rather than reporting a partial sum as if it were the complete figure.
     """
-    rows = db.query(AICallTrace).all()
+    query = db.query(AICallTrace)
+    if organization_id is not None:
+        from app.models import Ticket
+
+        query = query.join(Ticket, AICallTrace.ticket_id == Ticket.id).filter(
+            Ticket.organization_id == organization_id
+        )
+    rows = query.all()
     by_model: dict[str, dict[str, Any]] = {}
     for row in rows:
         entry = by_model.setdefault(

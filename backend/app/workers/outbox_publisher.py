@@ -23,13 +23,16 @@ def publish_outbox_batch(
     db: Session,
     producer: KafkaEventProducer | None = None,
     batch_size: int = 50,
+    organization_id: int | None = None,
 ) -> int:
     """Process a single batch of pending outbox events.
 
     Returns the count of successfully dispatched events.
     """
     prod = producer or default_producer
-    pending = get_pending_events(db, limit=batch_size)
+    pending = get_pending_events(
+        db, limit=batch_size, organization_id=organization_id
+    )
     if not pending:
         return 0
 

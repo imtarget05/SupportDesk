@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import User
 from app.security import decode_access_token
+from app.services.organization_service import get_active_membership
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -58,7 +59,23 @@ def get_optional_user(
     return user
 
 
-def require_agent(user: User = Depends(get_current_user)) -> User:
-    if user.role != "agent":
+def get_current_membership(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    membership = get_active_membership(db, user)
+    if membership is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="An active, unambiguous organization membership is required",
+        )
+    return membership
+
+
+def require_agent(
+    user: User = Depends(get_current_user),
+    membership=Depends(get_current_membership),
+) -> User:
+    if user.role != "agent" or membership.role != "agent":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Agent role required")
     return user
