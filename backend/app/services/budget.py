@@ -62,7 +62,11 @@ def _month_start(now: datetime | None = None) -> datetime:
     return datetime(now.year, now.month, 1)
 
 
-def monthly_spend_usd(session: Session | None = None, now: datetime | None = None) -> float:
+def monthly_spend_usd(
+    session: Session | None = None,
+    now: datetime | None = None,
+    organization_id: int | None = None,
+) -> float:
     """Sum of priced call costs recorded since the start of the current month.
 
     Rows whose ``cost_usd`` is NULL (a model missing from the pricing table)
@@ -75,31 +79,42 @@ def monthly_spend_usd(session: Session | None = None, now: datetime | None = Non
     """
     start = _month_start(now)
     if session is not None:
-        return _sum_since(session, start)
+        return _sum_since(session, start, organization_id)
     db = SessionLocal()
     try:
-        return _sum_since(db, start)
+        return _sum_since(db, start, organization_id)
     finally:
         db.close()
 
 
-def _sum_since(session: Session, start: datetime) -> float:
-    total = (
-        session.query(func.coalesce(func.sum(AICallTrace.cost_usd), 0.0))
-        .filter(AICallTrace.created_at >= start)
-        .scalar()
+def _sum_since(
+    session: Session, start: datetime, organization_id: int | None = None
+) -> float:
+    query = session.query(func.coalesce(func.sum(AICallTrace.cost_usd), 0.0)).filter(
+        AICallTrace.created_at >= start
     )
+    if organization_id is not None:
+        from app.models import Ticket
+
+        query = query.join(Ticket, AICallTrace.ticket_id == Ticket.id).filter(
+            Ticket.organization_id == organization_id
+        )
+    total = query.scalar()
     return float(total or 0.0)
 
 
-def budget_state(session: Session | None = None, now: datetime | None = None) -> dict:
+def budget_state(
+    session: Session | None = None,
+    now: datetime | None = None,
+    organization_id: int | None = None,
+) -> dict:
     """Spend/cap snapshot for the metrics API.
 
     Returns a structured dict rather than a boolean so an operator can see how
     close the service is to the limit *before* calls start failing.
     """
     cap = budget_cap_usd()
-    spend = monthly_spend_usd(session, now)
+    spend = monthly_spend_usd(session, now, organization_id)
     remaining = None if cap is None else max(0.0, round(cap - spend, 6))
     return {
         "provider": str(getattr(settings, "ai_provider", "unknown")),

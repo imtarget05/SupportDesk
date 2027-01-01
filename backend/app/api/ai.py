@@ -14,9 +14,9 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
-from app.deps import require_agent
+from app.deps import get_current_membership, require_agent
 from app.enums import TicketStatus
-from app.models import AIPrediction, Ticket
+from app.models import AIPrediction, Membership, Ticket
 from app.schemas import (
     AgentRunOut,
     AISuggestionOut,
@@ -25,18 +25,15 @@ from app.schemas import (
     WorkflowRunOut,
 )
 from app.services import ai_service, retrieval_service, ticket_service
-from app.services.graph_workflow import get_graph
-from app.services.knowledge_base import get_knowledge_base
 from app.services.tool_agent import ToolCallingAgent
 from app.tools import build_registry
-from app.workflows.definitions import TicketWorkflowInput
 from app.workflows.local_runner import get_runner
 
 router = APIRouter(prefix="/api/tickets", tags=["ai"])
 
 
-def _ticket_or_404(db: Session, ticket_id: int) -> Ticket:
-    ticket = ticket_service.get_ticket_or_none(db, ticket_id)
+def _ticket_or_404(db: Session, ticket_id: int, organization_id: int) -> Ticket:
+    ticket = ticket_service.get_ticket_or_none(db, ticket_id, organization_id)
     if ticket is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
     if ticket.status == TicketStatus.CLOSED.value:
@@ -66,8 +63,9 @@ def analyze(
     ticket_id: int,
     db: Session = Depends(get_db),
     agent=Depends(require_agent),
+    membership: Membership = Depends(get_current_membership),
 ) -> TicketOut:
-    ticket = _ticket_or_404(db, ticket_id)
+    ticket = _ticket_or_404(db, ticket_id, membership.organization_id)
     try:
         result = ai_service.analyze_ticket(
             ticket.subject, ticket.description, ticket_id=ticket.id
@@ -100,8 +98,9 @@ def suggest(
     ticket_id: int,
     db: Session = Depends(get_db),
     agent=Depends(require_agent),
+    membership: Membership = Depends(get_current_membership),
 ) -> AISuggestionOut:
-    ticket = _ticket_or_404(db, ticket_id)
+    ticket = _ticket_or_404(db, ticket_id, membership.organization_id)
     similar = retrieval_service.find_similar_tickets(db, ticket)
     thread = "\n".join(f"{m.sender.role}: {m.content}" for m in ticket.messages)
     try:
@@ -118,6 +117,7 @@ def agent_run(
     ticket_id: int,
     db: Session = Depends(get_db),
     agent=Depends(require_agent),
+    membership: Membership = Depends(get_current_membership),
 ) -> AgentRunOut:
     """Run the tool-calling agent loop and return its draft plus what it did.
 
@@ -125,9 +125,9 @@ def agent_run(
     message or changes ticket state. A run that trips a guardrail returns 502
     with the reason, and the draft is withheld.
     """
-    ticket = _ticket_or_404(db, ticket_id)
+    ticket = _ticket_or_404(db, ticket_id, membership.organization_id)
     thread = "\n".join(f"{m.sender.role}: {m.content}" for m in ticket.messages)
-    registry = build_registry(db)
+    registry = build_registry(db, membership.organization_id)
     runner = ToolCallingAgent(registry)
 
     result = runner.run(ticket.subject, ticket.description, thread)
@@ -147,6 +147,7 @@ def start_workflow_run(
     ticket_id: int,
     db: Session = Depends(get_db),
     agent=Depends(require_agent),
+    membership: Membership = Depends(get_current_membership),
 ) -> WorkflowRunOut:
     """Start the durable ticket workflow for a ticket.
 
@@ -155,18 +156,11 @@ def start_workflow_run(
     through `/ai/workflow/{workflow_id}/decision`. Nothing is sent by this
     endpoint.
     """
-    ticket = _ticket_or_404(db, ticket_id)
-    thread = "\n".join(f"{m.sender.role}: {m.content}" for m in ticket.messages)
-    runner = get_runner()
-    run = runner.start(
-        TicketWorkflowInput(
-            ticket_id=ticket.id,
-            subject=ticket.subject,
-            description=ticket.description,
-            thread=thread,
-        )
+    _ticket_or_404(db, ticket_id, membership.organization_id)
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Organization-scoped workflow retrieval is not configured",
     )
-    return _workflow_out(run)
 
 
 @router.post("/{ticket_id}/ai/workflow/{workflow_id}/decision", response_model=WorkflowRunOut)
@@ -176,10 +170,22 @@ def decide_workflow_run(
     approved: bool,
     decided_by: str = "agent",
     reason: str = "",
+    db: Session = Depends(get_db),
     _agent=Depends(require_agent),
+    membership: Membership = Depends(get_current_membership),
 ) -> WorkflowRunOut:
     """Approve or reject a workflow run that is waiting on a human."""
+    _ticket_or_404(db, ticket_id, membership.organization_id)
     runner = get_runner()
+    existing = runner.get(workflow_id)
+    if existing is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Unknown workflow run"
+        )
+    if existing.result.ticket_id != ticket_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Workflow run is for another ticket"
+        )
     try:
         run = runner.decide(workflow_id, approved=approved, decided_by=decided_by, reason=reason)
     except KeyError:
@@ -197,9 +203,12 @@ def decide_workflow_run(
 def get_workflow_run(
     ticket_id: int,
     workflow_id: str,
+    db: Session = Depends(get_db),
     _agent=Depends(require_agent),
+    membership: Membership = Depends(get_current_membership),
 ) -> WorkflowRunOut:
     """Current state of a workflow run, including whether it awaits approval."""
+    _ticket_or_404(db, ticket_id, membership.organization_id)
     run = get_runner().get(workflow_id)
     if run is None:
         raise HTTPException(
@@ -235,8 +244,9 @@ def similar(
     ticket_id: int,
     db: Session = Depends(get_db),
     agent=Depends(require_agent),
+    membership: Membership = Depends(get_current_membership),
 ) -> SimilarTicketsOut:
-    ticket = _ticket_or_404(db, ticket_id)
+    ticket = _ticket_or_404(db, ticket_id, membership.organization_id)
     return SimilarTicketsOut(items=retrieval_service.find_similar_tickets(db, ticket))
 
 
@@ -245,6 +255,7 @@ def workflow(
     ticket_id: int,
     db: Session = Depends(get_db),
     agent=Depends(require_agent),
+    membership: Membership = Depends(get_current_membership),
 ) -> dict:
     """Run the full ticket processing pipeline for a ticket.
 
@@ -257,68 +268,30 @@ def workflow(
     The workflow NEVER sends a response — it returns a draft and routing
     decision for the agent to review.
     """
-    ticket = _ticket_or_404(db, ticket_id)
-    thread = "\n".join(f"{m.sender.role}: {m.content}" for m in ticket.messages)
-
-    graph = get_graph()
-    result = graph.process_ticket(
-        ticket_id=ticket.id,
-        subject=ticket.subject,
-        description=ticket.description,
-        thread=thread,
+    _ticket_or_404(db, ticket_id, membership.organization_id)
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Organization-scoped workflow retrieval is not configured",
     )
-
-    # Update ticket with classification results (if successful)
-    if not result.error:
-        ticket.category = result.category
-        ticket.priority = result.priority
-        ticket.ai_summary = result.summary
-        ticket.ai_confidence = result.confidence
-        db.add(
-            AIPrediction(
-                ticket_id=ticket.id,
-                model=settings.ai_provider,
-                category=result.category,
-                priority=result.priority,
-                confidence=result.confidence,
-            )
-        )
-        db.commit()
-        db.refresh(ticket)
-        retrieval_service.ensure_embedding(db, ticket)
-
-    return {
-        "workflow_id": result.workflow_id,
-        "ticket_id": result.ticket_id,
-        "stage": result.stage.value,
-        "category": result.category,
-        "priority": result.priority,
-        "summary": result.summary,
-        "confidence": result.confidence,
-        "draft": result.draft,
-        "requires_human_review": result.requires_human_review,
-        "requires_approval": result.requires_approval,
-        "review_reason": result.review_reason,
-        "evidence": result.evidence,
-        "audit_log": result.audit_log,
-        "error": result.error,
-    }
 
 
 @router.get("/ai/knowledge/stats")
 def knowledge_stats(
     agent=Depends(require_agent),
 ) -> dict:
-    """Get knowledge base statistics."""
-    kb = get_knowledge_base()
-    return kb.get_stats()
+    """Disabled until knowledge documents are partitioned by organization."""
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Organization-scoped knowledge base is not configured",
+    )
 
 
 @router.post("/ai/knowledge/ingest")
 def knowledge_ingest(
     agent=Depends(require_agent),
 ) -> dict:
-    """Trigger knowledge base ingestion."""
-    kb = get_knowledge_base()
-    count = kb.ingest(force=True)
-    return {"documents_ingested": count, **kb.get_stats()}
+    """Disabled until knowledge documents are partitioned by organization."""
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Organization-scoped knowledge base is not configured",
+    )

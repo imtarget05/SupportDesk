@@ -97,6 +97,7 @@ def check_and_update_ticket_sla(
                 db,
                 event_type="SLABreached",
                 aggregate_id=ticket.id,
+                organization_id=ticket.organization_id,
                 payload={
                     "ticket_id": ticket.id,
                     "priority": ticket.priority,
@@ -126,6 +127,7 @@ def check_and_update_ticket_sla(
                     db,
                     event_type="TicketEscalated",
                     aggregate_id=ticket.id,
+                    organization_id=ticket.organization_id,
                     payload={
                         "ticket_id": ticket.id,
                         "escalation_level": 1,
@@ -159,6 +161,7 @@ def check_and_update_ticket_sla(
                 db,
                 event_type="SLAWarningTriggered",
                 aggregate_id=ticket.id,
+                organization_id=ticket.organization_id,
                 payload={
                     "ticket_id": ticket.id,
                     "priority": ticket.priority,
@@ -187,8 +190,10 @@ def check_and_update_ticket_sla(
 def evaluate_all_active_slas(
     db: Session,
     current_time: datetime | None = None,
+    *,
+    organization_id: int,
 ) -> dict[str, int]:
-    """Scan all active tickets, check deadlines, update status, and commit changes."""
+    """Scan active tickets for one organization."""
     active_statuses = (
         TicketStatus.OPEN.value,
         TicketStatus.IN_PROGRESS.value,
@@ -196,7 +201,10 @@ def evaluate_all_active_slas(
     )
     tickets = (
         db.query(Ticket)
-        .filter(Ticket.status.in_(active_statuses))
+        .filter(
+            Ticket.organization_id == organization_id,
+            Ticket.status.in_(active_statuses),
+        )
         .all()
     )
 
@@ -214,12 +222,15 @@ def evaluate_all_active_slas(
     return summary
 
 
-def get_sla_metrics(db: Session) -> dict[str, Any]:
-    """Query live PostgreSQL/SQLite database to compute SLA metrics."""
-    total_tickets = db.query(Ticket).count()
+def get_sla_metrics(db: Session, organization_id: int) -> dict[str, Any]:
+    """Query live PostgreSQL/SQLite database for one organization's SLA metrics."""
+    def scoped_query():
+        return db.query(Ticket).filter(Ticket.organization_id == organization_id)
+
+    total_tickets = scoped_query().count()
 
     resolved_tickets = (
-        db.query(Ticket)
+        scoped_query()
         .filter(Ticket.status.in_([TicketStatus.RESOLVED.value, TicketStatus.CLOSED.value]))
         .all()
     )
@@ -239,26 +250,26 @@ def get_sla_metrics(db: Session) -> dict[str, Any]:
     )
 
     active_breaches = (
-        db.query(Ticket)
+        scoped_query()
         .filter(Ticket.sla_status == "BREACHED")
         .count()
     )
 
     active_warnings = (
-        db.query(Ticket)
+        scoped_query()
         .filter(Ticket.sla_status == "WARNING")
         .count()
     )
 
     escalated_count = (
-        db.query(Ticket)
+        scoped_query()
         .filter(Ticket.escalation_level > 0)
         .count()
     )
 
     # Calculate average first response and resolution time in minutes
     first_response_diffs = []
-    for t in db.query(Ticket).filter(Ticket.first_responded_at.is_not(None)).all():
+    for t in scoped_query().filter(Ticket.first_responded_at.is_not(None)).all():
         if t.created_at and t.first_responded_at:
             diff = (t.first_responded_at - t.created_at).total_seconds() / 60.0
             first_response_diffs.append(diff)
@@ -283,8 +294,8 @@ def get_sla_metrics(db: Session) -> dict[str, Any]:
     # Priority breakdown
     by_priority = {}
     for p in TicketPriority:
-        p_total = db.query(Ticket).filter(Ticket.priority == p.value).count()
-        p_breached = db.query(Ticket).filter(Ticket.priority == p.value, Ticket.sla_status == "BREACHED").count()
+        p_total = scoped_query().filter(Ticket.priority == p.value).count()
+        p_breached = scoped_query().filter(Ticket.priority == p.value, Ticket.sla_status == "BREACHED").count()
         by_priority[p.value] = {
             "total": p_total,
             "breached": p_breached,

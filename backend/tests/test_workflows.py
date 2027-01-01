@@ -13,7 +13,7 @@ from app.workflows.definitions import (
     TicketWorkflowInput,
     needs_approval,
 )
-from app.workflows.local_runner import LocalWorkflowRunner, reset_runner
+from app.workflows.local_runner import LocalWorkflowRunner, get_runner, reset_runner
 from app.workflows.pipeline import (
     MAX_STAGE_ATTEMPTS,
     Pipeline,
@@ -37,6 +37,10 @@ def _input(**overrides) -> TicketWorkflowInput:
     }
     payload.update(overrides)
     return TicketWorkflowInput(**payload)
+
+
+def _start_local_run(ticket_id: int):
+    return get_runner().start(_input(ticket_id=ticket_id))
 
 
 def _pipeline(draft: str = "Thanks for reaching out. Could you confirm the details?") -> Pipeline:
@@ -289,13 +293,8 @@ def test_workflow_run_endpoint_returns_a_result(client, agent_headers, customer_
     ).json()["id"]
 
     res = client.post(f"/api/tickets/{ticket_id}/ai/workflow/run", headers=agent_headers)
-    assert res.status_code == 200, res.text
-    body = res.json()
-    assert body["workflow_id"]
-    assert body["ticket_id"] == ticket_id
-    assert body["draft"]
-    assert body["events"][:3] == ["classified", "retrieved", "drafted"]
-    assert body["error"] is None
+    assert res.status_code == 503
+    assert "Organization-scoped" in res.json()["detail"]
 
 
 def test_workflow_run_on_missing_ticket_is_404(client, agent_headers):
@@ -309,16 +308,20 @@ def test_workflow_run_get_returns_current_state(client, agent_headers, customer_
         subject="Refund question",
         description="I would like a refund for the duplicate charge.",
     ).json()["id"]
-    started = client.post(
-        f"/api/tickets/{ticket_id}/ai/workflow/run", headers=agent_headers
-    ).json()
+    started = get_runner().start(
+        _input(
+            ticket_id=ticket_id,
+            subject="Refund question",
+            description="I would like a refund for the duplicate charge.",
+        )
+    )
 
     res = client.get(
-        f"/api/tickets/{ticket_id}/ai/workflow/{started['workflow_id']}",
+        f"/api/tickets/{ticket_id}/ai/workflow/{started.workflow_id}",
         headers=agent_headers,
     )
     assert res.status_code == 200
-    assert res.json()["workflow_id"] == started["workflow_id"]
+    assert res.json()["workflow_id"] == started.workflow_id
 
 
 def test_workflow_decision_unknown_run_is_404(client, agent_headers, customer_headers):
@@ -347,12 +350,20 @@ def test_workflow_decision_for_another_ticket_is_409(client, agent_headers, cust
         description="The password reset link never arrives at all.",
     ).json()["id"]
 
-    started = client.post(f"/api/tickets/{first}/ai/workflow/run", headers=agent_headers).json()
+    started = get_runner().start(
+        _input(
+            ticket_id=first,
+            subject="Refund question",
+            description="I would like a refund for the duplicate charge.",
+        )
+    )
+    assert started.result.requires_approval is True
     res = client.post(
-        f"/api/tickets/{second}/ai/workflow/{started['workflow_id']}/decision?approved=true",
+        f"/api/tickets/{second}/ai/workflow/{started.workflow_id}/decision?approved=true",
         headers=agent_headers,
     )
     assert res.status_code == 409
+    assert started.approval.decided is False
 
 
 def test_workflow_approval_resumes_the_run(client, agent_headers, customer_headers):
@@ -362,13 +373,17 @@ def test_workflow_approval_resumes_the_run(client, agent_headers, customer_heade
         subject="Refund question",
         description="I would like a refund for the duplicate charge.",
     ).json()["id"]
-    started = client.post(
-        f"/api/tickets/{ticket_id}/ai/workflow/run", headers=agent_headers
-    ).json()
-    assert started["requires_approval"] is True
+    started = get_runner().start(
+        _input(
+            ticket_id=ticket_id,
+            subject="Refund question",
+            description="I would like a refund for the duplicate charge.",
+        )
+    )
+    assert started.result.requires_approval is True
 
     decided = client.post(
-        f"/api/tickets/{ticket_id}/ai/workflow/{started['workflow_id']}/decision"
+        f"/api/tickets/{ticket_id}/ai/workflow/{started.workflow_id}/decision"
         "?approved=true&decided_by=agent-1",
         headers=agent_headers,
     )
@@ -390,11 +405,9 @@ def test_workflow_never_creates_a_message(
         subject="Refund question",
         description="I would like a refund for the duplicate charge.",
     ).json()["id"]
-    started = client.post(
-        f"/api/tickets/{ticket_id}/ai/workflow/run", headers=agent_headers
-    ).json()
+    started = _start_local_run(ticket_id)
     client.post(
-        f"/api/tickets/{ticket_id}/ai/workflow/{started['workflow_id']}/decision"
+        f"/api/tickets/{ticket_id}/ai/workflow/{started.workflow_id}/decision"
         "?approved=true",
         headers=agent_headers,
     )

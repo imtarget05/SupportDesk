@@ -45,6 +45,21 @@ legacy `aht` origin is intentionally excluded from the repository blueprint.
   eval dataset is **92 records** (not "100+"); no "30% misclassification
   reduction" claim is made.
 
+### Multi-tenant stage-1 status
+
+The organization/membership migration and tenant-scoped ticket boundary are
+incremental code changes, **not evidence of a production deployment or
+production readiness**. Existing data migrates into one `legacy` workspace;
+new customer registration creates an isolated workspace, but workspace
+invitations/agent onboarding are not implemented. Guest intake remains pinned
+to `legacy`. Endpoints backed by shared, unpartitioned knowledge retrieval,
+automation/workflows, or global in-memory metrics fail closed; unauthenticated
+MCP cannot read ticket data. See
+[`backend/README.md`](backend/README.md#stage-1-tenant-boundary) for the exact
+test/migration evidence and remaining staging, workflow, onboarding, and
+personal-data-redaction gates. No staging verification or production claim is
+made by this increment.
+
 ---
 
 ## The four problems this actually solves

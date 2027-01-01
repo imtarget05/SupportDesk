@@ -4,9 +4,14 @@ from sqlalchemy.orm import Session
 from app import rate_limit
 from app.config import settings
 from app.database import get_db
-from app.deps import get_current_user, get_optional_user, require_agent
+from app.deps import (
+    get_current_membership,
+    get_current_user,
+    get_optional_user,
+    require_agent,
+)
 from app.enums import TicketCategory, TicketPriority, TicketStatus
-from app.models import User
+from app.models import Membership, User
 from app.schemas import (
     MessageCreate,
     MessageOut,
@@ -21,6 +26,7 @@ from app.schemas import (
 from app.services import ticket_service, email_service as email_svc
 from app.services import audit as audit_svc
 from app.services.state_machine import InvalidTransition
+from app.services.organization_service import get_active_membership, get_legacy_organization
 
 router = APIRouter(prefix="/api/tickets", tags=["tickets"])
 
@@ -38,7 +44,14 @@ def create_ticket(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Only customers can create tickets",
             )
+        membership = get_active_membership(db, user)
+        if membership is None or membership.role != "customer":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="An active organization membership is required",
+            )
         customer = user
+        organization_id = membership.organization_id
     else:
         # Guest submission without an account is a deliberate product decision
         # (the public contact form must work before signup), so the only
@@ -64,12 +77,24 @@ def create_ticket(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="customer_email is required when submitting without an account",
             )
-        customer = ticket_service.find_or_create_customer(
-            db, body.customer_email, body.customer_name
-        )
+        organization = get_legacy_organization(db)
+        organization_id = organization.id
+        try:
+            customer = ticket_service.find_or_create_customer(
+                db, body.customer_email, body.customer_name, organization
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Email is already associated with another organization",
+            ) from exc
 
     ticket = ticket_service.create_ticket(
-        db, subject=body.subject, description=body.description, customer=customer
+        db,
+        subject=body.subject,
+        description=body.description,
+        customer=customer,
+        organization_id=organization_id,
     )
     audit_svc.log_event(
         db,
@@ -94,10 +119,12 @@ def list_tickets(
     page_size: int = Query(default=20, ge=1, le=100),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    membership: Membership = Depends(get_current_membership),
 ) -> TicketPage:
     tickets, total = ticket_service.list_tickets(
         db,
         viewer=user,
+        organization_id=membership.organization_id,
         status=status_filter,
         priority=priority,
         category=category,
@@ -112,8 +139,10 @@ def list_tickets(
     )
 
 
-def _load_visible_ticket(ticket_id: int, db: Session, user: User):
-    ticket = ticket_service.get_ticket_or_none(db, ticket_id)
+def _load_visible_ticket(
+    ticket_id: int, db: Session, user: User, membership: Membership
+):
+    ticket = ticket_service.get_ticket_or_none(db, ticket_id, membership.organization_id)
     if ticket is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
     try:
@@ -130,8 +159,9 @@ def get_ticket(
     ticket_id: int,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    membership: Membership = Depends(get_current_membership),
 ) -> TicketDetailOut:
-    ticket = _load_visible_ticket(ticket_id, db, user)
+    ticket = _load_visible_ticket(ticket_id, db, user, membership)
     return TicketDetailOut.model_validate(ticket)
 
 
@@ -141,8 +171,9 @@ def update_ticket(
     body: TicketUpdate,
     db: Session = Depends(get_db),
     agent: User = Depends(require_agent),
+    membership: Membership = Depends(get_current_membership),
 ) -> TicketOut:
-    ticket = ticket_service.get_ticket_or_none(db, ticket_id)
+    ticket = ticket_service.get_ticket_or_none(db, ticket_id, membership.organization_id)
     if ticket is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
     try:
@@ -162,8 +193,9 @@ def add_message(
     body: MessageCreate,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    membership: Membership = Depends(get_current_membership),
 ) -> MessageOut:
-    ticket = _load_visible_ticket(ticket_id, db, user)
+    ticket = _load_visible_ticket(ticket_id, db, user, membership)
     try:
         message = ticket_service.add_message(db, ticket, user, body.content)
     except ticket_service.TicketRuleViolation as exc:
@@ -188,8 +220,9 @@ def assign_ticket(
     body: TicketAssignRequest,
     db: Session = Depends(get_db),
     agent: User = Depends(require_agent),
+    membership: Membership = Depends(get_current_membership),
 ) -> TicketOut:
-    ticket = ticket_service.get_ticket_or_none(db, ticket_id)
+    ticket = ticket_service.get_ticket_or_none(db, ticket_id, membership.organization_id)
     if ticket is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
     if body.assignee_id is None:
@@ -232,8 +265,9 @@ def transition_ticket(
     body: TicketTransitionRequest,
     db: Session = Depends(get_db),
     agent: User = Depends(require_agent),
+    membership: Membership = Depends(get_current_membership),
 ) -> TicketOut:
-    ticket = ticket_service.get_ticket_or_none(db, ticket_id)
+    ticket = ticket_service.get_ticket_or_none(db, ticket_id, membership.organization_id)
     if ticket is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
     old_status = ticket.status
@@ -261,7 +295,8 @@ def get_ticket_audit(
     ticket_id: int,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    membership: Membership = Depends(get_current_membership),
 ):
-    ticket = _load_visible_ticket(ticket_id, db, user)
+    ticket = _load_visible_ticket(ticket_id, db, user, membership)
     entries = audit_svc.list_events(db, ticket_id=ticket.id)
     return [audit_svc.event_to_dict(e) for e in entries]

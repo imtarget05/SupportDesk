@@ -166,6 +166,7 @@ def test_ensure_embedding_honours_hf_provider(db_session, customer_user, monkeyp
     from app.services import retrieval_service
 
     ticket = Ticket(
+        organization_id=customer_user.memberships[0].organization_id,
         customer_id=customer_user.id,
         subject="Refund for double charge",
         description="Charged twice",
@@ -201,6 +202,7 @@ def test_stale_embedding_is_recomputed_on_provider_switch(db_session, customer_u
     from app.services import retrieval_service
 
     ticket = Ticket(
+        organization_id=customer_user.memberships[0].organization_id,
         customer_id=customer_user.id,
         subject="Login locked out",
         description="Cannot sign in at all",

@@ -21,6 +21,7 @@ from app.database import Base, SessionLocal, engine
 from app.main import app
 from app.models import User
 from app.security import hash_password
+from app.services.organization_service import add_membership, get_legacy_organization
 
 
 @pytest.fixture(autouse=True)
@@ -73,6 +74,8 @@ def make_user(db, *, email: str, name: str, role: str, password: str | None = "p
         role=role,
     )
     db.add(user)
+    db.flush()
+    add_membership(db, organization=get_legacy_organization(db), user=user)
     db.commit()
     db.refresh(user)
     return user

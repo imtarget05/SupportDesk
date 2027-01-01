@@ -5,6 +5,7 @@ from pydantic import Field
 
 from app.tools import ToolRegistry, build_registry
 from app.tools.base import BaseTool, TicketSearchArgs, ToolError
+from app.models import Membership
 from tests.conftest import create_ticket
 
 
@@ -22,6 +23,11 @@ def _registry() -> ToolRegistry:
     registry = ToolRegistry()
     registry.register(EchoTool())
     return registry
+
+
+def _tenant_registry(db) -> ToolRegistry:
+    membership = db.query(Membership).first()
+    return build_registry(db, membership.organization_id if membership else 0)
 
 
 # ------------------------------------------------------------------- base tool
@@ -103,7 +109,7 @@ def test_schemas_expose_every_registered_tool():
 
 
 def test_build_registry_exposes_the_read_only_tools(db_session):
-    registry = build_registry(db_session)
+    registry = _tenant_registry(db_session)
     assert set(registry.names()) == {
         "get_ticket_history",
         "search_similar_tickets",
@@ -113,8 +119,8 @@ def test_build_registry_exposes_the_read_only_tools(db_session):
 
 
 def test_build_registry_tools_are_all_read_only(db_session):
-    for name in build_registry(db_session).names():
-        assert build_registry(db_session).get(name).read_only is True
+    for name in _tenant_registry(db_session).names():
+        assert _tenant_registry(db_session).get(name).read_only is True
 
 
 def test_ticket_history_tool_returns_the_thread(db_session, client, customer_headers):
@@ -125,20 +131,20 @@ def test_ticket_history_tool_returns_the_thread(db_session, client, customer_hea
         description="The reset link never arrives in my inbox.",
     ).json()["id"]
 
-    result = build_registry(db_session).call("get_ticket_history", {"ticket_id": ticket_id})
+    result = _tenant_registry(db_session).call("get_ticket_history", {"ticket_id": ticket_id})
     assert result.ok is True
     assert result.data["ticket_id"] == ticket_id
     assert result.data["subject"] == "Cannot log in"
 
 
 def test_ticket_history_tool_on_missing_ticket(db_session):
-    result = build_registry(db_session).call("get_ticket_history", {"ticket_id": 999999})
+    result = _tenant_registry(db_session).call("get_ticket_history", {"ticket_id": 999999})
     assert result.ok is False
     assert "not found" in result.error
 
 
 def test_ticket_history_tool_rejects_non_positive_id(db_session):
-    result = build_registry(db_session).call("get_ticket_history", {"ticket_id": -1})
+    result = _tenant_registry(db_session).call("get_ticket_history", {"ticket_id": -1})
     assert result.ok is False
     assert "invalid arguments" in result.error
 
@@ -148,23 +154,23 @@ def test_order_lookup_tool_is_labelled_as_demo_data(db_session, client, customer
         client, headers=customer_headers, subject="Order question", description="Where is my order?"
     ).json()["id"]
 
-    result = build_registry(db_session).call("lookup_order", {"ticket_id": ticket_id})
+    result = _tenant_registry(db_session).call("lookup_order", {"ticket_id": ticket_id})
     assert result.ok is True
     assert result.data["reference"] == f"TKT-{ticket_id}"
     assert "demo data source" in result.data["note"]
 
 
-def test_knowledge_search_tool_returns_evidence(db_session):
-    result = build_registry(db_session).call(
+def test_knowledge_search_fails_closed_without_tenant_partition(db_session):
+    result = _tenant_registry(db_session).call(
         "search_knowledge_base", {"query": "refund policy", "limit": 3}
     )
-    assert result.ok is True
-    assert isinstance(result.data["evidence"], list)
+    assert result.ok is False
+    assert "organization-scoped" in result.error
 
 
 def test_search_tool_limit_is_capped(db_session):
     """A model asking for 10,000 results must not be obeyed."""
-    result = build_registry(db_session).call(
+    result = _tenant_registry(db_session).call(
         "search_knowledge_base", {"query": "refund", "limit": 10_000}
     )
     assert result.ok is False

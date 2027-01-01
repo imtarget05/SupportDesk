@@ -1,6 +1,14 @@
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    DateTime,
+    Float,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Integer,
+    String,
+    Text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -12,6 +20,9 @@ class Ticket(TimestampMixin, Base):
     __tablename__ = "tickets"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id"), index=True, nullable=False
+    )
     customer_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True, nullable=False)
     subject: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
@@ -43,6 +54,7 @@ class Ticket(TimestampMixin, Base):
     escalation_level: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     customer = relationship("User", foreign_keys=[customer_id])
+    organization = relationship("Organization")
     assignee_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id"), index=True, nullable=True
     )
@@ -52,4 +64,17 @@ class Ticket(TimestampMixin, Base):
         back_populates="ticket",
         order_by="Message.created_at",
         cascade="all, delete-orphan",
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "customer_id"],
+            ["memberships.organization_id", "memberships.user_id"],
+            name="fk_tickets_customer_membership",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "assignee_id"],
+            ["memberships.organization_id", "memberships.user_id"],
+            name="fk_tickets_assignee_membership",
+        ),
     )

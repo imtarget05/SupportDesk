@@ -27,9 +27,8 @@ from app.tools.registry import build_registry
 
 SERVER_NAME = "supportdesk"
 SERVER_INSTRUCTIONS = (
-    "Read-only access to the SupportDesk ticket system: knowledge-base search, "
-    "ticket history, similar resolved tickets, and reference lookup. None of "
-    "these tools can modify a ticket or send a message."
+    "Tenantless read-only interface. Ticket lookups and shared knowledge search "
+    "fail closed because this server has no authenticated organization context."
 )
 
 
@@ -42,7 +41,9 @@ def build_server(db: Session) -> Any:
         instructions=SERVER_INSTRUCTIONS,
         version="1.0.0",
     )
-    registry = build_registry(db)
+    # MCP has no authenticated organization context; ticket tools therefore
+    # receive an impossible tenant id and cannot access customer records.
+    registry = build_registry(db, organization_id=0)
 
     @server.tool(
         name="search_knowledge_base",

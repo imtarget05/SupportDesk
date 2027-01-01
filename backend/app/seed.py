@@ -10,6 +10,7 @@ from app.database import Base, SessionLocal, engine
 from app.enums import TicketCategory, TicketPriority, TicketStatus, UserRole
 from app.models import Message, Ticket, User
 from app.security import hash_password
+from app.services.organization_service import add_membership, get_legacy_organization
 
 DEMO_PASSWORD = "customer1234"
 AGENT_PASSWORD = "agent1234"
@@ -108,6 +109,7 @@ def seed() -> None:
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
+        organization = get_legacy_organization(db)
         agent = db.query(User).filter(User.email == "agent@supportdesk.dev").first()
         if agent is None:
             agent = User(
@@ -117,6 +119,9 @@ def seed() -> None:
                 role=UserRole.AGENT.value,
             )
             db.add(agent)
+            db.flush()
+        if not any(m.organization_id == organization.id for m in agent.memberships):
+            add_membership(db, organization=organization, user=agent)
 
         customers: dict[str, User] = {}
         for spec in SEED_TICKETS:
@@ -131,15 +136,26 @@ def seed() -> None:
                         role=UserRole.CUSTOMER.value,
                     )
                     db.add(user)
+                    db.flush()
+                if not any(m.organization_id == organization.id for m in user.memberships):
+                    add_membership(db, organization=organization, user=user)
                 customers[email] = user
         db.commit()
 
         for spec in SEED_TICKETS:
-            exists = db.query(Ticket).filter(Ticket.subject == spec["subject"]).first()
+            exists = (
+                db.query(Ticket)
+                .filter(
+                    Ticket.subject == spec["subject"],
+                    Ticket.organization_id == organization.id,
+                )
+                .first()
+            )
             if exists is not None:
                 continue
             customer = customers[spec["email"]]
             ticket = Ticket(
+                organization_id=organization.id,
                 customer_id=customer.id,
                 subject=spec["subject"],
                 description=spec["description"],

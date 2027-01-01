@@ -22,8 +22,12 @@ from app.tools.base import (
 )
 
 
-def _ticket_or_error(db: Session, ticket_id: int) -> Ticket:
-    ticket = db.get(Ticket, ticket_id)
+def _ticket_or_error(db: Session, ticket_id: int, organization_id: int) -> Ticket:
+    ticket = (
+        db.query(Ticket)
+        .filter(Ticket.id == ticket_id, Ticket.organization_id == organization_id)
+        .first()
+    )
     if ticket is None:
         raise ToolError(f"ticket {ticket_id} not found")
     return ticket
@@ -40,7 +44,7 @@ class TicketHistoryTool(BaseTool):
     @property
     def handler(self):
         def run(args: TicketIdArgs) -> dict[str, Any]:
-            ticket = _ticket_or_error(self.db, args.ticket_id)
+            ticket = _ticket_or_error(self.db, args.ticket_id, self.organization_id)
             return {
                 "ticket_id": ticket.id,
                 "subject": ticket.subject,
@@ -54,8 +58,9 @@ class TicketHistoryTool(BaseTool):
 
         return run
 
-    def __init__(self, db: Session) -> None:
+    def __init__(self, db: Session, organization_id: int) -> None:
         self.db = db
+        self.organization_id = organization_id
 
 
 class SimilarTicketsTool(BaseTool):
@@ -73,14 +78,19 @@ class SimilarTicketsTool(BaseTool):
 
             # An unsaved Ticket acts as a query carrier: retrieval embeds it and
             # excludes it from its own candidate set because it has no id.
-            probe = Ticket(subject=args.query, description="")
+            probe = Ticket(
+                subject=args.query,
+                description="",
+                organization_id=self.organization_id,
+            )
             matches = retrieval_service.find_similar_tickets(self.db, probe, limit=args.limit)
             return {"query": args.query, "matches": matches}
 
         return run
 
-    def __init__(self, db: Session) -> None:
+    def __init__(self, db: Session, organization_id: int) -> None:
         self.db = db
+        self.organization_id = organization_id
 
 
 class KnowledgeSearchTool(BaseTool):
@@ -94,16 +104,7 @@ class KnowledgeSearchTool(BaseTool):
     @property
     def handler(self):
         def run(args: TicketSearchArgs) -> dict[str, Any]:
-            from app.services.knowledge_base import get_knowledge_base
-
-            evidence = get_knowledge_base().retrieve(args.query, top_k=args.limit)
-            return {
-                "query": args.query,
-                "evidence": [
-                    {"source": e.source, "score": e.score, "content": e.content}
-                    for e in evidence
-                ],
-            }
+            raise ToolError("organization-scoped knowledge search is unavailable")
 
         return run
 
@@ -119,7 +120,7 @@ class OrderLookupTool(BaseTool):
     @property
     def handler(self):
         def run(args: TicketIdArgs) -> dict[str, Any]:
-            ticket = _ticket_or_error(self.db, args.ticket_id)
+            ticket = _ticket_or_error(self.db, args.ticket_id, self.organization_id)
             return {
                 "reference": f"TKT-{ticket.id}",
                 "state": ticket.status,
@@ -128,8 +129,9 @@ class OrderLookupTool(BaseTool):
 
         return run
 
-    def __init__(self, db: Session) -> None:
+    def __init__(self, db: Session, organization_id: int) -> None:
         self.db = db
+        self.organization_id = organization_id
 
 
 class ToolRegistry:
@@ -186,11 +188,11 @@ class ToolRegistry:
         )
 
 
-def build_registry(db: Session) -> ToolRegistry:
+def build_registry(db: Session, organization_id: int) -> ToolRegistry:
     """Registry with every read-only tool bound to this database session."""
     registry = ToolRegistry()
-    registry.register(TicketHistoryTool(db))
-    registry.register(SimilarTicketsTool(db))
+    registry.register(TicketHistoryTool(db, organization_id))
+    registry.register(SimilarTicketsTool(db, organization_id))
     registry.register(KnowledgeSearchTool())
-    registry.register(OrderLookupTool(db))
+    registry.register(OrderLookupTool(db, organization_id))
     return registry
