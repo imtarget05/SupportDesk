@@ -27,9 +27,8 @@ from app.tools.registry import build_registry
 
 SERVER_NAME = "supportdesk"
 SERVER_INSTRUCTIONS = (
-    "Read-only access to the SupportDesk ticket system: knowledge-base search, "
-    "ticket history, similar resolved tickets, and reference lookup. None of "
-    "these tools can modify a ticket or send a message."
+    "Tenantless read-only interface. Ticket lookups and shared knowledge search "
+    "fail closed because this server has no authenticated organization context."
 )
 
 

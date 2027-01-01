@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.deps import get_current_membership, require_agent
 from app.models import Membership, Ticket
-from app.services import tracing
+from app.services import budget, tracing
 
 router = APIRouter(tags=["metrics"])  # prefix added by include_router in main.py
 
@@ -45,7 +45,12 @@ def get_ai_metrics(
     sees the limit approaching instead of discovering it when calls return 429.
     """
     summary = tracing.summarize(db, organization_id=membership.organization_id)
-    summary["budget"] = {"error": "Organization-scoped budget is not available"}
+    try:
+        summary["budget"] = budget.budget_state(
+            db, organization_id=membership.organization_id
+        )
+    except Exception:  # noqa: BLE001 — metrics must not fail on a DB blip
+        summary["budget"] = {"error": "Budget metrics are temporarily unavailable"}
     return summary
 
 

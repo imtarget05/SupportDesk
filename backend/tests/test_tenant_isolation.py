@@ -1,4 +1,4 @@
-from app.models import Membership, Ticket, User
+from app.models import AICallTrace, Membership, Ticket, User
 from app.security import hash_password
 from app.services.organization_service import add_membership, create_organization
 from app.services.retrieval_service import find_similar_tickets
@@ -77,11 +77,48 @@ def test_ticket_idor_and_mutations_are_scoped_to_membership(
     own_ticket = create_ticket(
         client, headers=headers_b, subject="Tenant B ticket"
     ).json()
+    db_session.add_all(
+        [
+            AICallTrace(
+                request_id="tenant-a-trace",
+                ticket_id=tenant_a_ticket_id,
+                operation="triage",
+                provider="stub",
+                model="stub",
+                prompt_tokens=1,
+                completion_tokens=1,
+                cost_usd=1.0,
+                usage_estimated=False,
+                latency_ms=1,
+                outcome="ok",
+            ),
+            AICallTrace(
+                request_id="tenant-b-trace",
+                ticket_id=own_ticket["id"],
+                operation="triage",
+                provider="stub",
+                model="stub",
+                prompt_tokens=1,
+                completion_tokens=1,
+                cost_usd=2.0,
+                usage_estimated=False,
+                latency_ms=1,
+                outcome="ok",
+            ),
+        ]
+    )
+    db_session.commit()
+
     assert client.get("/api/tickets", headers=headers_b).json()["items"][0]["id"] == own_ticket["id"]
     assert client.get("/api/tickets", headers=agent_headers_b).json()["total"] == 1
     assert client.get("/api/dashboard/stats", headers=agent_headers_b).json()["total"] == 1
     assert client.get("/sla/metrics", headers=agent_headers_b).json()["total_tickets"] == 1
     assert client.get("/sla/outbox/stats", headers=agent_headers_b).json()["total"] == 1
+    traces = client.get("/api/metrics/ai/recent", headers=agent_headers_b).json()["items"]
+    assert [trace["ticket_id"] for trace in traces] == [own_ticket["id"]]
+    metrics = client.get("/api/metrics/ai", headers=agent_headers_b).json()
+    assert metrics["total_calls"] == 1
+    assert metrics["budget"]["month_to_date_usd"] == 2.0
     assert client.get(f"/api/tickets/{tenant_a_ticket_id}", headers=headers_b).status_code == 404
     assert client.post(
         f"/api/tickets/{tenant_a_ticket_id}/messages",
