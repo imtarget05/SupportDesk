@@ -12,6 +12,7 @@ calendar-month window, the 429 the API answers with, and the budget block the
 metrics endpoint exposes so the limit is visible before it bites.
 """
 
+from contextlib import contextmanager
 import dataclasses
 from datetime import datetime
 
@@ -111,6 +112,37 @@ def test_cap_boundary_is_reached_not_exceeded(paid, db_session):
     ai_service.set_provider(_SpyProvider())
     with pytest.raises(ai_service.BudgetExceededError):
         ai_service.analyze_ticket("Printer on fire", "Smoke everywhere")
+
+
+def test_budget_boundary_preempts_failing_stub_without_database(paid, monkeypatch):
+    paid()
+    monkeypatch.setattr(budget, "monthly_spend_usd", lambda *args, **kwargs: 10.0)
+
+    class FailingStub(ai_service.StubProvider):
+        model = "gpt-4o"
+
+        def __init__(self):
+            self.calls = 0
+
+        def analyze(self, subject, description):
+            self.calls += 1
+            raise RuntimeError("stub provider failed")
+
+    provider = FailingStub()
+    ai_service.set_provider(provider)
+
+    @contextmanager
+    def no_trace(*args, **kwargs):
+        yield {}
+
+    monkeypatch.setattr(ai_service.tracing, "trace_call", no_trace)
+    try:
+        with pytest.raises(ai_service.BudgetExceededError) as excinfo:
+            ai_service.analyze_ticket("Printer on fire", "Smoke everywhere")
+        assert excinfo.value.reason == "cap_reached"
+        assert provider.calls == 0
+    finally:
+        ai_service.set_provider(None)
 
 
 def test_local_stub_provider_is_never_capped(db_session, monkeypatch):
